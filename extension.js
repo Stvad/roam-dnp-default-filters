@@ -15,38 +15,39 @@ function getFiltersFromSettings(extensionAPI) {
   return { includes, removes };
 }
 
+function mergeFilters(existing, configured) {
+  const existingIncludes = existing?.includes || [];
+  const existingRemoves = existing?.removes || [];
+  const includes = [...new Set([...existingIncludes, ...configured.includes])];
+  const removes = [...new Set([...existingRemoves, ...configured.removes])];
+  return { includes, removes };
+}
+
+function applyFiltersToPage(extensionAPI, pageTitle) {
+  const configured = getFiltersFromSettings(extensionAPI);
+  if (configured.includes.length === 0 && configured.removes.length === 0) return;
+
+  const existing = window.roamAlphaAPI.ui.filters.getPageLinkedRefsFilters({
+    page: { title: pageTitle },
+  });
+  const merged = mergeFilters(existing, configured);
+
+  console.log(`dnp-default-filters: Applying filters to "${pageTitle}"`, merged);
+  window.roamAlphaAPI.ui.filters.setPageLinkedRefsFilters({
+    page: { title: pageTitle },
+    filters: merged,
+  });
+}
+
 function tryApplyForDNP(extensionAPI, uid) {
   if (appliedDNPs.has(uid)) return;
 
-  const pageTitle = window.roamAlphaAPI.util.dateToPageTitle(
-    window.roamAlphaAPI.util.pageTitleToDate(
-      window.roamAlphaAPI.data.pull("[:node/title]", [":block/uid", uid])?.[":node/title"] || ""
-    )
-  );
-  if (!pageTitle) return;
+  const title =
+    window.roamAlphaAPI.data.pull("[:node/title]", [":block/uid", uid])?.[":node/title"] || "";
+  if (!window.roamAlphaAPI.util.pageTitleToDate(title)) return;
 
-  const filters = getFiltersFromSettings(extensionAPI);
-  if (filters.includes.length === 0 && filters.removes.length === 0) return;
-
-  console.log(`dnp-default-filters: Applying filters to "${pageTitle}"`, filters);
-  window.roamAlphaAPI.ui.filters.setPageLinkedRefsFilters({
-    page: { title: pageTitle },
-    filters,
-  });
+  applyFiltersToPage(extensionAPI, title);
   appliedDNPs.add(uid);
-}
-
-function applyFiltersToDNP(extensionAPI, pageTitle) {
-  const filters = getFiltersFromSettings(extensionAPI);
-  if (filters.includes.length === 0 && filters.removes.length === 0) {
-    console.log("dnp-default-filters: No filters configured, skipping.");
-    return;
-  }
-  console.log(`dnp-default-filters: Applying filters to "${pageTitle}"`, filters);
-  window.roamAlphaAPI.ui.filters.setPageLinkedRefsFilters({
-    page: { title: pageTitle },
-    filters,
-  });
 }
 
 function onload({ extensionAPI }) {
@@ -67,8 +68,20 @@ function onload({ extensionAPI }) {
           "Comma-separated page names to remove/exclude (hide references to these pages). Example: TODO, Evergreens",
         action: { type: "input", placeholder: "page1, page2" },
       },
+      {
+        id: "auto-apply",
+        name: "Auto-apply on navigation",
+        description:
+          "Automatically apply filters when navigating to a daily note page",
+        action: { type: "switch" },
+      },
     ],
   });
+
+  // Default auto-apply to on if not yet set
+  if (extensionAPI.settings.get("auto-apply") === null) {
+    extensionAPI.settings.set("auto-apply", true);
+  }
 
   extensionAPI.ui.commandPalette.addCommand({
     label: "DNP Filters: Apply to current page",
@@ -97,16 +110,19 @@ function onload({ extensionAPI }) {
         );
         return;
       }
-      applyFiltersToDNP(extensionAPI, title);
+      applyFiltersToPage(extensionAPI, title);
     },
   });
 
   // Auto-apply for today's DNP on load
-  const todayUid = window.roamAlphaAPI.util.dateToPageUid(new Date());
-  tryApplyForDNP(extensionAPI, todayUid);
+  if (extensionAPI.settings.get("auto-apply")) {
+    const todayUid = window.roamAlphaAPI.util.dateToPageUid(new Date());
+    tryApplyForDNP(extensionAPI, todayUid);
+  }
 
   // Auto-apply when navigating to any DNP
   onNavigate = () => {
+    if (!extensionAPI.settings.get("auto-apply")) return;
     const match = window.location.hash.match(/\/page\/(.+)$/);
     if (!match) return;
     const uid = match[1];
